@@ -34,6 +34,50 @@ export type ManagerAgendaDay = {
   total: number
 }
 
+export type ManagerDashboard = {
+  totals: {
+    appointments: number
+    realized: number
+    absent: number
+    cancelled: number
+    pendingConfirmation: number
+    upcoming: number
+  }
+  attendanceRate: number | null
+  appointmentsByWeekday: Array<{
+    dayOfWeek: number
+    label: string
+    count: number
+  }>
+  pendingConfirmationByDate: Array<{
+    date: string
+    count: number
+  }>
+  mostRecurringDay: {
+    dayOfWeek: number
+    label: string
+    count: number
+  } | null
+  leastRecurringDay: {
+    dayOfWeek: number
+    label: string
+    count: number
+  } | null
+  period: {
+    range: 'month' | 'year' | 'all'
+    year: number | null
+    month: number | null
+    label: string
+  }
+  generatedAt: string
+}
+
+export type DashboardFilter = {
+  range: 'month' | 'year' | 'all'
+  year?: number
+  month?: number
+}
+
 export type PaginatedResponse<T> = {
   items: T[]
   page: number
@@ -48,10 +92,58 @@ export type ManagerPriest = {
   appointmentDurationMin: number | null
   user: {
     id: string
+    name: string
     username: string
     email: string
     active: boolean
-  }
+  } | null
+}
+
+export type UnlinkedPriestUser = {
+  id: string
+  name: string
+  username: string
+  email: string
+  active: boolean
+  restorablePriestId: string | null
+}
+
+export type ManagerUser = {
+  id: string
+  name: string
+  username: string
+  email: string
+  role: 'ADMIN' | 'SECRETARIA' | 'PADRE'
+  active: boolean
+  lastLoginAt: string | null
+  createdAt: string
+  updatedAt: string
+  roleDefinition: { name: string }
+  priestProfile: {
+    id: string
+    name: string
+    active: boolean
+  } | null
+}
+
+export type AccessPermission = {
+  key: string
+  name: string
+  group: string
+  description: string | null
+}
+
+export type AccessRole = {
+  key: 'ADMIN' | 'SECRETARIA' | 'PADRE'
+  name: string
+  description: string | null
+  userCount: number
+  permissionKeys: string[]
+}
+
+export type AccessRolesResponse = {
+  roles: AccessRole[]
+  permissions: AccessPermission[]
 }
 
 export type ManagerAvailability = {
@@ -122,8 +214,39 @@ export async function getAgendaDay(date: string): Promise<ManagerAgendaDay> {
   return (await response.json()) as ManagerAgendaDay
 }
 
+export async function getDashboard(filter: DashboardFilter): Promise<ManagerDashboard> {
+  const params = new URLSearchParams({ range: filter.range })
+  if (filter.year) params.set('year', String(filter.year))
+  if (filter.month) params.set('month', String(filter.month))
+  const response = await fetchAuthenticated(`/appointments/dashboard?${params}`)
+
+  if (!response.ok) {
+    return emptyDashboard()
+  }
+
+  return (await response.json()) as ManagerDashboard
+}
+
 export async function getPriests(): Promise<PaginatedResponse<ManagerPriest>> {
   return getPaginated('/priests?limit=100')
+}
+
+export async function getUnlinkedPriestUsers(): Promise<{ items: UnlinkedPriestUser[] }> {
+  const response = await fetchAuthenticated('/priests/unlinked-users')
+  if (!response.ok) return { items: [] }
+  return (await response.json()) as { items: UnlinkedPriestUser[] }
+}
+
+export async function getUsers(): Promise<{ items: ManagerUser[] }> {
+  const response = await fetchAuthenticated('/users?limit=100')
+  if (!response.ok) return { items: [] }
+  return (await response.json()) as { items: ManagerUser[] }
+}
+
+export async function getAccessRoles(): Promise<AccessRolesResponse> {
+  const response = await fetchAuthenticated('/roles')
+  if (!response.ok) return { roles: [], permissions: [] }
+  return (await response.json()) as AccessRolesResponse
 }
 
 export async function getAvailabilities(): Promise<PaginatedResponse<ManagerAvailability>> {
@@ -212,4 +335,43 @@ async function postAuthenticatedJson(path: string, body: unknown) {
     body: JSON.stringify(body),
     cache: 'no-store',
   })
+}
+
+function emptyDashboard(): ManagerDashboard {
+  const labels = [
+    'Domingo',
+    'Segunda-feira',
+    'Terça-feira',
+    'Quarta-feira',
+    'Quinta-feira',
+    'Sexta-feira',
+    'Sábado',
+  ]
+
+  return {
+    totals: {
+      appointments: 0,
+      realized: 0,
+      absent: 0,
+      cancelled: 0,
+      pendingConfirmation: 0,
+      upcoming: 0,
+    },
+    attendanceRate: null,
+    appointmentsByWeekday: labels.map((label, dayOfWeek) => ({
+      dayOfWeek,
+      label,
+      count: 0,
+    })),
+    pendingConfirmationByDate: [],
+    mostRecurringDay: null,
+    leastRecurringDay: null,
+    period: {
+      range: 'month',
+      year: new Date().getFullYear(),
+      month: new Date().getMonth() + 1,
+      label: 'Mês atual',
+    },
+    generatedAt: new Date().toISOString(),
+  }
 }

@@ -14,6 +14,7 @@ import { PrismaService } from '../prisma/prisma.service'
 import { AgendaDayQueryDto } from './dto/agenda-day-query.dto'
 import { CreateManualAppointmentDto } from './dto/create-manual-appointment.dto'
 import { CreatePublicAppointmentDto } from './dto/create-public-appointment.dto'
+import { DashboardQueryDto } from './dto/dashboard-query.dto'
 import { LookupAppointmentDto } from './dto/lookup-appointment.dto'
 import { RecoverCodeDto } from './dto/recover-code.dto'
 import { RescheduleAppointmentDto } from './dto/reschedule-appointment.dto'
@@ -278,6 +279,95 @@ export class AppointmentsService {
     }
   }
 
+  async getDashboard(query: DashboardQueryDto = {}, actor?: AuthenticatedUser) {
+    await this.markExpiredAppointmentsPending()
+    const priestScope = await this.getPriestScopeForActor(actor)
+    const period = dashboardPeriod(query)
+    const appointments = await this.prisma.appointment.findMany({
+      where: {
+        deletedAt: null,
+        ...(priestScope ? { priestId: priestScope } : {}),
+        ...(period.startAt
+          ? { startAt: { gte: period.startAt, lt: period.endAt } }
+          : {}),
+      },
+      select: {
+        status: true,
+        startAt: true,
+      },
+    })
+
+    const statusCounts: Record<AppointmentStatus, number> = {
+      AGENDADO: 0,
+      CANCELADO: 0,
+      PENDENTE_CONFIRMACAO: 0,
+      REALIZADO: 0,
+      AUSENTE: 0,
+    }
+    const appointmentsByWeekday = WEEKDAYS.map((label, dayOfWeek) => ({
+      dayOfWeek,
+      label,
+      count: 0,
+    }))
+    const pendingByDate = new Map<string, number>()
+    const now = new Date()
+    let upcoming = 0
+
+    for (const appointment of appointments) {
+      statusCounts[appointment.status] += 1
+      appointmentsByWeekday[getDayOfWeekInTimeZone(appointment.startAt)].count += 1
+
+      if (appointment.status === 'PENDENTE_CONFIRMACAO') {
+        const date = localDateKey(appointment.startAt)
+        pendingByDate.set(date, (pendingByDate.get(date) ?? 0) + 1)
+      }
+
+      if (
+        appointment.startAt >= now &&
+        ACTIVE_APPOINTMENT_STATUSES.includes(appointment.status)
+      ) {
+        upcoming += 1
+      }
+    }
+
+    const recurringDays = appointmentsByWeekday.filter((day) => day.count > 0)
+    const mostRecurringDay = recurringDays.reduce<DashboardWeekday | null>(
+      (current, day) => (!current || day.count > current.count ? day : current),
+      null,
+    )
+    const leastRecurringDay = recurringDays.reduce<DashboardWeekday | null>(
+      (current, day) => (!current || day.count < current.count ? day : current),
+      null,
+    )
+    const concluded = statusCounts.REALIZADO + statusCounts.AUSENTE
+
+    return {
+      totals: {
+        appointments: appointments.length,
+        realized: statusCounts.REALIZADO,
+        absent: statusCounts.AUSENTE,
+        cancelled: statusCounts.CANCELADO,
+        pendingConfirmation: statusCounts.PENDENTE_CONFIRMACAO,
+        upcoming,
+      },
+      attendanceRate:
+        concluded > 0 ? Math.round((statusCounts.REALIZADO / concluded) * 1000) / 10 : null,
+      appointmentsByWeekday,
+      pendingConfirmationByDate: [...pendingByDate.entries()]
+        .map(([date, count]) => ({ date, count }))
+        .sort((a, b) => a.date.localeCompare(b.date)),
+      mostRecurringDay,
+      leastRecurringDay,
+      period: {
+        range: period.range,
+        year: period.year,
+        month: period.month,
+        label: period.label,
+      },
+      generatedAt: now.toISOString(),
+    }
+  }
+
   async createManual(dto: CreateManualAppointmentDto, actor?: AuthenticatedUser) {
     requireFields(dto as Record<string, unknown>, [
       'faithfulName',
@@ -295,14 +385,16 @@ export class AppointmentsService {
     const rules = await this.getSchedulingRules()
     const startAt = parseDateTime(dto.startAt as string)
     const faithful = this.normalizeFaithful(dto)
+    const priestScope = await this.getPriestScopeForActor(actor)
 
     this.assertValidDate(startAt)
 
     return this.runSerializableTransaction(async (tx) => {
       await this.assertNoFutureActiveAppointment(tx, faithful.phone, faithful.lastName, now)
 
-      const priestSlot = dto.priestId
-        ? await this.findSpecificManualPriestSlot(tx, dto.priestId, startAt, rules)
+      const selectedPriestId = priestScope ?? dto.priestId
+      const priestSlot = selectedPriestId
+        ? await this.findSpecificManualPriestSlot(tx, selectedPriestId, startAt, rules)
         : await this.findEligibleManualPriestSlot(tx, startAt, rules)
 
       if (!priestSlot) {
@@ -361,6 +453,9 @@ export class AppointmentsService {
         id,
         deletedAt: null,
         status: { in: ACTIVE_APPOINTMENT_STATUSES },
+        ...(actor?.role === 'PADRE'
+          ? { priest: { userId: actor.id } }
+          : {}),
       },
       select: { id: true },
     })
@@ -410,6 +505,9 @@ export class AppointmentsService {
         id,
         deletedAt: null,
         status: 'CANCELADO',
+        ...(actor?.role === 'PADRE'
+          ? { priest: { userId: actor.id } }
+          : {}),
       },
       select: { id: true },
     })
@@ -466,6 +564,9 @@ export class AppointmentsService {
           id,
           deletedAt: null,
           status: { in: ACTIVE_APPOINTMENT_STATUSES },
+          ...(actor?.role === 'PADRE'
+            ? { priest: { userId: actor.id } }
+            : {}),
         },
         select: {
           id: true,
@@ -671,10 +772,6 @@ export class AppointmentsService {
         priest: {
           active: true,
           deletedAt: null,
-          user: {
-            active: true,
-            deletedAt: null,
-          },
         },
       },
       orderBy: [{ priestId: 'asc' }, { startTime: 'asc' }],
@@ -709,10 +806,6 @@ export class AppointmentsService {
         priest: {
           active: true,
           deletedAt: null,
-          user: {
-            active: true,
-            deletedAt: null,
-          },
         },
       },
       orderBy: { startTime: 'asc' },
@@ -740,10 +833,6 @@ export class AppointmentsService {
         id: priestId,
         active: true,
         deletedAt: null,
-        user: {
-          active: true,
-          deletedAt: null,
-        },
       },
       select: {
         id: true,
@@ -767,10 +856,6 @@ export class AppointmentsService {
       where: {
         active: true,
         deletedAt: null,
-        user: {
-          active: true,
-          deletedAt: null,
-        },
       },
       orderBy: { id: 'asc' },
       select: {
@@ -1075,6 +1160,80 @@ const MINUTE_MS = 60 * 1000
 const HOUR_MS = 60 * MINUTE_MS
 const DAY_MS = 24 * HOUR_MS
 const ACTIVE_APPOINTMENT_STATUSES: AppointmentStatus[] = ['AGENDADO', 'PENDENTE_CONFIRMACAO']
+const WEEKDAYS = [
+  'Domingo',
+  'Segunda-feira',
+  'Terça-feira',
+  'Quarta-feira',
+  'Quinta-feira',
+  'Sexta-feira',
+  'Sábado',
+] as const
+
+type DashboardWeekday = {
+  dayOfWeek: number
+  label: string
+  count: number
+}
+
+type DashboardRange = 'month' | 'year' | 'all'
+
+function dashboardPeriod(query: DashboardQueryDto) {
+  const today = new Date()
+  const currentParts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: 'numeric',
+  }).formatToParts(today)
+  const currentYear = Number(currentParts.find((part) => part.type === 'year')?.value)
+  const currentMonth = Number(currentParts.find((part) => part.type === 'month')?.value)
+  const range: DashboardRange =
+    query.range === 'year' || query.range === 'all' ? query.range : 'month'
+  const year = boundedPositiveInt(query.year, currentYear, 2000, currentYear + 1)
+  const month = boundedPositiveInt(query.month, currentMonth, 1, 12)
+
+  if (range === 'all') {
+    return {
+      range,
+      year: null,
+      month: null,
+      label: 'Todo o histórico',
+      startAt: null,
+      endAt: null,
+    }
+  }
+
+  const startAt = localDateTimeToUtc(
+    `${year}-${String(range === 'month' ? month : 1).padStart(2, '0')}-01T00:00`,
+  )
+  const endYear = range === 'year' || month === 12 ? year + 1 : year
+  const endMonth = range === 'year' || month === 12 ? 1 : month + 1
+  const endAt = localDateTimeToUtc(
+    `${endYear}-${String(endMonth).padStart(2, '0')}-01T00:00`,
+  )
+  const label =
+    range === 'year'
+      ? `Ano de ${year}`
+      : new Intl.DateTimeFormat('pt-BR', {
+          month: 'long',
+          year: 'numeric',
+          timeZone: 'America/Sao_Paulo',
+        }).format(startAt)
+
+  return { range, year, month: range === 'month' ? month : null, label, startAt, endAt }
+}
+
+function localDateKey(date: Date) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date)
+  const value = (type: string) => parts.find((part) => part.type === type)?.value
+
+  return `${value('year')}-${value('month')}-${value('day')}`
+}
 
 function parseDateTime(value: string): Date {
   return localDateTimeToUtc(value)

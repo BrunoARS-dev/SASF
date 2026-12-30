@@ -3,6 +3,90 @@ import { describe, expect, it, vi } from 'vitest'
 import { AppointmentsService } from './appointments.service'
 
 describe('AppointmentsService critical scheduling rules', () => {
+  it('builds strategic dashboard totals and weekday highlights from registered appointments', async () => {
+    const prisma = createPrismaMock({
+      appointmentFindMany: async () => [
+        { status: 'REALIZADO', startAt: new Date('2026-07-27T12:00:00.000Z') },
+        { status: 'REALIZADO', startAt: new Date('2026-07-27T13:00:00.000Z') },
+        { status: 'AUSENTE', startAt: new Date('2026-07-28T12:00:00.000Z') },
+        { status: 'CANCELADO', startAt: new Date('2026-07-27T14:00:00.000Z') },
+      ],
+    })
+    const service = createService(prisma)
+
+    const result = await service.getDashboard(
+      { range: 'all' },
+      {
+        id: 'admin-1',
+        role: 'ADMIN',
+      } as any,
+    )
+
+    expect(result.totals).toMatchObject({
+      appointments: 4,
+      realized: 2,
+      absent: 1,
+      cancelled: 1,
+    })
+    expect(result.attendanceRate).toBe(66.7)
+    expect(result.mostRecurringDay).toMatchObject({
+      label: 'Segunda-feira',
+      count: 3,
+    })
+    expect(result.leastRecurringDay).toMatchObject({
+      label: 'Terça-feira',
+      count: 1,
+    })
+  })
+
+  it('filters dashboard appointments by the selected month', async () => {
+    const prisma = createPrismaMock()
+    const service = createService(prisma)
+
+    const result = await service.getDashboard(
+      { range: 'month', year: '2026', month: '7' },
+      { id: 'admin-1', role: 'ADMIN' } as any,
+    )
+
+    expect(prisma.appointment.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          startAt: {
+            gte: new Date('2026-07-01T03:00:00.000Z'),
+            lt: new Date('2026-08-01T03:00:00.000Z'),
+          },
+        }),
+      }),
+    )
+    expect(result.period).toMatchObject({
+      range: 'month',
+      year: 2026,
+      month: 7,
+    })
+  })
+
+  it('groups pending confirmations by their local appointment date', async () => {
+    const prisma = createPrismaMock({
+      appointmentFindMany: async () => [
+        { status: 'PENDENTE_CONFIRMACAO', startAt: new Date('2026-07-25T02:30:00.000Z') },
+        { status: 'PENDENTE_CONFIRMACAO', startAt: new Date('2026-07-25T15:00:00.000Z') },
+        { status: 'PENDENTE_CONFIRMACAO', startAt: new Date('2026-07-26T15:00:00.000Z') },
+      ],
+    })
+    const service = createService(prisma)
+
+    const result = await service.getDashboard(
+      { range: 'all' },
+      { id: 'admin-1', role: 'ADMIN' } as any,
+    )
+
+    expect(result.pendingConfirmationByDate).toEqual([
+      { date: '2026-07-24', count: 1 },
+      { date: '2026-07-25', count: 1 },
+      { date: '2026-07-26', count: 1 },
+    ])
+  })
+
   it('rejects public creation when the selected slot is already taken', async () => {
     const startAt = futureUtcDate(5, 10)
     const prisma = createPrismaMock({

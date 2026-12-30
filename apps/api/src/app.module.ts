@@ -8,6 +8,8 @@ import { AppointmentsModule } from './modules/appointments/appointments.module'
 import { SettingsModule } from './modules/settings/settings.module'
 import { AuditModule } from './modules/audit/audit.module'
 import { PrismaModule } from './modules/prisma/prisma.module'
+import { HealthController } from './health.controller'
+import { RolesModule } from './modules/roles/roles.module'
 
 @Module({
   imports: [
@@ -20,6 +22,8 @@ import { PrismaModule } from './modules/prisma/prisma.module'
     BlockedSlotsModule,
     AppointmentsModule,
     SettingsModule,
+    RolesModule,
   ],
+  controllers: [HealthController],
 })
 export class AppModule {}
